@@ -1,0 +1,54 @@
+//! Fixed and two-counter sliding windows aligned to timestamp zero.
+pub opaque type Window: send {
+    limit: u64,
+    duration: u64,
+    sliding: bool,
+    at_ns: u64,
+    previous: u64,
+    current: u64
+}
+
+fn make(limit: u64, duration_ns: u64, sliding: bool) -> Option[Window] {
+    if limit == 0 || duration_ns == 0 {
+        return None
+    }
+    Some(Window(limit, duration: duration_ns, sliding, at_ns: 0, previous: 0, current: 0))
+}
+
+pub fn new(limit: u64, duration_ns: u64) -> Option[Window] {
+    make(limit, duration_ns, true)
+}
+
+pub fn fixed(limit: u64, duration_ns: u64) -> Option[Window] {
+    make(limit, duration_ns, false)
+}
+
+/// Floor the remaining quota, so even a fractional previous hit counts.
+pub fn remaining(mut w: Window, now_ns: u64) -> u64 {
+    let at = order.max(now_ns, w.at_ns)
+    let jumps = at / w.duration - w.at_ns / w.duration
+    w.at_ns = at
+    if jumps > 0 {
+        w.previous = if w.sliding && jumps == 1 {
+            w.current
+        } else {
+            0u64
+        }
+        w.current = 0
+    }
+    let (hi, lo) = int.mul_wide(w.previous, at % w.duration)
+    let (expired, _) = option.unwrap(int.div_wide(hi, lo, w.duration))
+    w.limit - w.current - (w.previous - expired)
+}
+
+pub type Decision: key + send = Allowed(u64) | Limited(u64)
+
+/// Both outcomes report spendable whole units after this call.
+pub fn allow(mut w: Window, now_ns: u64, cost: u64) -> Decision {
+    let room = remaining(mut w, now_ns)
+    if cost > room {
+        return Limited(room)
+    }
+    w.current += cost
+    Allowed(room - cost)
+}

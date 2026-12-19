@@ -1,0 +1,121 @@
+//! Consecutive failures open the circuit. Half-open probes share a concurrency cap.
+pub type State: key + send = Closed | Open | HalfOpen
+
+pub opaque type Breaker: send {
+    failure_threshold: u64,
+    success_threshold: u64,
+    open_duration_ns: u64,
+    half_open_max_probes: u64,
+    phase: State,
+    at_ns: u64,
+    since_ns: u64,
+    streak: u64,
+    active: u64
+}
+
+pub fn new(
+    failure_threshold: u64,
+    success_threshold: u64,
+    open_duration_ns: u64,
+    half_open_max_probes: u64,
+) -> Option[Breaker] {
+    if failure_threshold == 0
+        || success_threshold == 0
+        || open_duration_ns == 0
+        || half_open_max_probes == 0 {
+        return None
+    }
+    Some(Breaker(
+        failure_threshold,
+        success_threshold,
+        open_duration_ns,
+        half_open_max_probes,
+        phase: Closed,
+        at_ns: 0,
+        since_ns: 0,
+        streak: 0,
+        active: 0,
+    ))
+}
+
+fn transition(mut b: Breaker, take phase: State) {
+    b.phase = take phase
+    b.since_ns = b.at_ns
+    b.streak = 0
+    b.active = 0
+}
+
+pub fn state(mut b: Breaker, now_ns: u64) -> State {
+    b.at_ns = order.max(now_ns, b.at_ns)
+    if b.phase == Open && b.at_ns - b.since_ns >= b.open_duration_ns {
+        transition(mut b, HalfOpen)
+    }
+    clone(b.phase)
+}
+
+/// Pair each admission with one outcome. Use acquire and complete if work
+/// can outlive a state transition.
+pub fn allow(mut b: Breaker, now_ns: u64) -> bool {
+    let phase = state(mut b, now_ns)
+    if phase == Open
+        || (phase == HalfOpen && b.active >= b.half_open_max_probes)
+        || b.active == int.U64_MAX {
+        return false
+    }
+    b.active += 1
+    true
+}
+
+fn record(mut b: Breaker, success: bool) {
+    if b.active == 0 {
+        return
+    }
+    b.active -= 1
+    if b.phase == Closed {
+        if success {
+            b.streak = 0
+        } else {
+            b.streak += 1
+            if b.streak == b.failure_threshold {
+                transition(mut b, Open)
+            }
+        }
+    } else if !success {
+        transition(mut b, Open)
+    } else {
+        b.streak += 1
+        if b.streak == b.success_threshold {
+            transition(mut b, Closed)
+        }
+    }
+}
+
+pub fn record_success(mut b: Breaker, now_ns: u64) {
+    let _ = state(mut b, now_ns)
+    record(mut b, true)
+}
+
+pub fn record_failure(mut b: Breaker, now_ns: u64) {
+    let _ = state(mut b, now_ns)
+    record(mut b, false)
+}
+
+// A positive open duration separates two visits to the same phase.
+pub opaque type Permit: send {
+    phase: State,
+    since_ns: u64
+}
+
+pub fn acquire(mut b: Breaker, now_ns: u64) -> Option[Permit] {
+    if !allow(mut b, now_ns) {
+        return None
+    }
+    Some(Permit(phase: clone(b.phase), since_ns: b.since_ns))
+}
+
+pub fn complete(mut b: Breaker, now_ns: u64, take permit: Permit, success: bool) {
+    let phase = state(mut b, now_ns)
+    if phase == permit.phase && b.since_ns == permit.since_ns {
+        record(mut b, success)
+    }
+}

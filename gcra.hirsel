@@ -1,0 +1,78 @@
+//! Generic cell rate algorithm with one theoretical arrival time per limiter.
+pub type Decision: key + send =
+    Allowed(remaining: u64, reset_after_ns: u64)
+    | Limited(retry_after_ns: u64, reset_after_ns: u64)
+
+// TAT = at_ns + pending * interval - credit_ns. Keeping it split permits
+// full-width bursts even when the absolute arrival time exceeds u64.
+pub opaque type Limiter: send {
+    interval: u64,
+    burst: u64,
+    at_ns: u64,
+    pending: u64,
+    credit_ns: u64
+}
+
+pub fn new(emission_interval_ns: u64, burst: u64) -> Option[Limiter] {
+    if emission_interval_ns == 0 || burst == 0 {
+        return None
+    }
+    Some(Limiter(interval: emission_interval_ns, burst, at_ns: 0, pending: 0, credit_ns: 0))
+}
+
+fn project(g: Limiter, now_ns: u64) -> (u64, u64) {
+    let elapsed = int.saturating_sub(now_ns, g.at_ns)
+    let left = int.saturating_sub(g.pending, elapsed / g.interval)
+    let part = elapsed % g.interval
+    let gap = g.interval - g.credit_ns
+    if left == 0 || (left == 1 && part >= gap) {
+        (0u64, 0u64)
+    } else if part >= gap {
+        (left - 1, part - gap)
+    } else {
+        (left, g.credit_ns + part)
+    }
+}
+
+fn delay(g: Limiter, cells: u64, credit: u64) -> u64 {
+    if cells == 0 {
+        return 0
+    }
+    int.saturating_add(int.saturating_mul(cells - 1, g.interval), g.interval - credit)
+}
+
+fn decide(g: Limiter, pending: u64, credit: u64, cost: u64) -> Decision {
+    let room = g.burst - pending
+    if cost <= room {
+        return Allowed(remaining: room - cost, reset_after_ns: delay(g, pending + cost, credit))
+    }
+    let retry = if cost > g.burst {
+        int.U64_MAX
+    } else {
+        delay(g, cost - room, credit)
+    }
+    Limited(retry_after_ns: retry, reset_after_ns: delay(g, pending, credit))
+}
+
+/// Preview the decision for one cell without advancing the clock or consuming capacity.
+pub fn peek(g: Limiter, now_ns: u64) -> Decision {
+    let (pending, credit) = project(g, now_ns)
+    decide(g, pending, credit, 1)
+}
+
+pub fn check(mut g: Limiter, now_ns: u64) -> Decision {
+    check_n(mut g, now_ns, 1)
+}
+
+/// Atomic batch admission. A batch larger than the burst always returns Limited.
+pub fn check_n(mut g: Limiter, now_ns: u64, cost: u64) -> Decision {
+    let (pending, credit) = project(g, now_ns)
+    let result = decide(g, pending, credit, cost)
+    g.at_ns = order.max(now_ns, g.at_ns)
+    g.credit_ns = credit
+    g.pending = pending
+    if cost <= g.burst - pending {
+        g.pending += cost
+    }
+    take result
+}

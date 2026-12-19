@@ -1,0 +1,88 @@
+//! Token bucket with exact fractional refill and FIFO reservations.
+const SCALE: u64 = 1000000000
+
+pub opaque type Bucket: send {
+    capacity: u64,
+    rate: u64,
+    at_ns: u64,
+    tokens: u64,
+    fraction: u64
+}
+
+pub fn new(capacity: u64, refill_per_sec: u64) -> Option[Bucket] {
+    if capacity == 0 || refill_per_sec == 0 {
+        return None
+    }
+    Some(Bucket(capacity, rate: refill_per_sec, at_ns: 0, tokens: capacity, fraction: 0))
+}
+
+fn refill(mut b: Bucket, now_ns: u64) {
+    if now_ns <= b.at_ns {
+        return
+    }
+    let elapsed = now_ns - b.at_ns
+    b.at_ns = now_ns
+    let (hi, lo) = int.mul_wide(elapsed, b.rate)
+    let (sum, carry) = int.add_carry(lo, b.fraction, false)
+    let (top, _) = int.add_carry(hi, 0, carry)
+    if let Some((whole, part)) = int.div_wide(top, sum, SCALE) {
+        if whole < b.capacity - b.tokens {
+            b.tokens += whole
+            b.fraction = part
+            return
+        }
+    }
+    b.tokens = b.capacity
+    b.fraction = 0
+}
+
+pub fn available(mut b: Bucket, now_ns: u64) -> u64 {
+    refill(mut b, now_ns)
+    if now_ns < b.at_ns {
+        0
+    } else {
+        b.tokens
+    }
+}
+
+pub fn try_take(mut b: Bucket, now_ns: u64, cost: u64) -> bool {
+    if cost > available(mut b, now_ns) {
+        return false
+    }
+    b.tokens -= cost
+    true
+}
+
+/// Commit the cost now and return the wait in nanoseconds. None means the
+/// batch exceeds capacity or its ready timestamp cannot be represented.
+pub fn reserve(mut b: Bucket, now_ns: u64, cost: u64) -> Option[u64] {
+    refill(mut b, now_ns)
+    if cost > b.capacity {
+        return None
+    }
+    if cost == 0 {
+        return Some(0)
+    }
+    if cost <= b.tokens {
+        b.tokens -= cost
+        return Some(b.at_ns - now_ns)
+    }
+    let (hi, lo) = int.mul_wide(cost - b.tokens, SCALE)
+    let (low, borrow) = int.sub_borrow(lo, b.fraction, false)
+    let (high, _) = int.sub_borrow(hi, 0, borrow)
+    let (whole, rem) = int.div_wide(high, low, b.rate)?
+    let mut ready = int.checked_add(b.at_ns, whole)?
+    let mut surplus = 0u64
+    if rem != 0 {
+        ready = int.checked_add(ready, 1)?
+        surplus = b.rate - rem
+    }
+    b.at_ns = ready
+    b.tokens = order.min(b.capacity, surplus / SCALE)
+    b.fraction = if b.tokens == b.capacity {
+        0u64
+    } else {
+        surplus % SCALE
+    }
+    Some(ready - now_ns)
+}

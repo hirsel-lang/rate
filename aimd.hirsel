@@ -1,0 +1,66 @@
+//! Additive increase and multiplicative decrease with a rational backoff factor.
+pub opaque type Limiter: send {
+    minimum: u64,
+    maximum: u64,
+    tolerance: u64,
+    numerator: u64,
+    denominator: u64,
+    current: u64,
+    at_ns: u64
+}
+
+/// Start at min_limit. The retained fraction must be strictly between zero and one.
+pub fn new(
+    min_limit: u64,
+    max_limit: u64,
+    rtt_tolerance_ns: u64,
+    backoff_ratio: (u64, u64),
+) -> Option[Limiter] {
+    let (numerator, denominator) = backoff_ratio
+    if min_limit == 0
+        || min_limit > max_limit
+        || rtt_tolerance_ns == 0
+        || numerator == 0
+        || numerator >= denominator {
+        return None
+    }
+    Some(Limiter(
+        minimum: min_limit,
+        maximum: max_limit,
+        tolerance: rtt_tolerance_ns,
+        numerator,
+        denominator,
+        current: min_limit,
+        at_ns: 0,
+    ))
+}
+
+pub fn limit(a: Limiter) -> u64 {
+    a.current
+}
+
+pub fn allow(a: Limiter, now_ns: u64, in_flight: u64) -> bool {
+    now_ns >= a.at_ns && in_flight < a.current
+}
+
+/// Sample a busy service. Samples older than the last accepted sample are ignored.
+pub fn on_sample(mut a: Limiter, now_ns: u64, rtt_ns: u64, did_drop: bool) -> u64 {
+    let busy = a.current
+    on_load(mut a, now_ns, rtt_ns, did_drop, busy)
+}
+
+/// Suppress growth below half utilization. A drop or slow RTT always backs off.
+pub fn on_load(mut a: Limiter, now_ns: u64, rtt_ns: u64, did_drop: bool, in_flight: u64) -> u64 {
+    if now_ns < a.at_ns {
+        return a.current
+    }
+    a.at_ns = now_ns
+    if did_drop || rtt_ns > a.tolerance {
+        let (hi, lo) = int.mul_wide(a.current, a.numerator)
+        let (next, _) = option.unwrap(int.div_wide(hi, lo, a.denominator))
+        a.current = order.max(a.minimum, next)
+    } else if in_flight >= a.current - a.current / 2 && a.current < a.maximum {
+        a.current += 1
+    }
+    a.current
+}
