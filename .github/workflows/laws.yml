@@ -18,6 +18,23 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
+      required: |-
+        hirsel.ai/rate@1/laws/aimd_growth_shedding_and_backoff
+        hirsel.ai/rate@1/laws/aimd_wide_product_and_limit
+        hirsel.ai/rate@1/laws/breaker_concurrent_probes_and_stale_outcomes
+        hirsel.ai/rate@1/laws/breaker_elapsed_time_does_not_wrap
+        hirsel.ai/rate@1/laws/breaker_two_step_cycle
+        hirsel.ai/rate@1/laws/bucket_burst_one_and_three
+        hirsel.ai/rate@1/laws/bucket_fractional_credit_and_reservation_rounding
+        hirsel.ai/rate@1/laws/bucket_rollback_and_unrepresentable_wait
+        hirsel.ai/rate@1/laws/bucket_simple_reserve_and_mix
+        hirsel.ai/rate@1/laws/fixed_and_sliding_boundaries
+        hirsel.ai/rate@1/laws/gcra_atomic_batches_and_permanent_refusal
+        hirsel.ai/rate@1/laws/gcra_backward_peek_and_full_width
+        hirsel.ai/rate@1/laws/gcra_no_drift_100000_ticks
+        hirsel.ai/rate@1/laws/gcra_snapshot_after_idle
+        hirsel.ai/rate@1/laws/invalid_configurations
+        hirsel.ai/rate@1/laws/weighted_window_full_width
       floors: '{".": 16}'
