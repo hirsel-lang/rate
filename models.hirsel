@@ -1,0 +1,243 @@
+// Each limiter against its textbook definition, kept as one signed number instead of
+// the package's split counters: the leaky-bucket level in billionths of a token, the
+// theoretical arrival time of ITU-T I.371, and a log of admitted costs per window.
+// Times are offsets from an origin, run once at the start of the clock and once so
+// close to its end that a wait can pass it. Steps land on, just before and just after
+// the instant capacity returns, idle for hours, stand still and go back.
+
+// xorshift64.
+fn rand(mut seed: u64, n: u64) -> u64 {
+    seed ^= seed << 13
+    seed ^= seed >> 7
+    seed ^= seed << 17
+    seed % n
+}
+
+const HORIZON: u64 = 20000000000000
+
+const TOKEN: i64 = 1000000000
+
+fn signed(n: u64) -> i64 {
+    int.narrow(n)
+}
+
+fn ceil_div(a: i64, b: i64) -> i64 {
+    if a <= 0 {
+        0
+    } else {
+        (a + b - 1) / b
+    }
+}
+
+// The next caller timestamp, around `due`, the instant the last refusal named.
+fn step(mut seed: u64, now: i64, due: i64, unit: i64) -> i64 {
+    let next = match rand(mut seed, 9) {
+        0 => now,
+        1 => due - 1,
+        2 | 3 => due,
+        4 => due + 1,
+        5 => now - signed(rand(mut seed, 1 + 3 * int.narrow(unit))),
+        6 => now + 3600 * TOKEN,
+        _ => now + signed(rand(mut seed, 1 + 2 * int.narrow(unit))),
+    }
+    order.max(0, order.min(next, signed(HORIZON)))
+}
+
+/// Admission, balance and reservation waits equal a continuous leaky bucket.
+@test
+fn bucket_follows_the_exact_level() -> Result[(), String] {
+    let mut seed = 0xb0c4e7u64
+    for round in 0u64 .. 600 {
+        let origin = if round % 2 == 0 {
+            0u64
+        } else {
+            int.U64_MAX - HORIZON
+        }
+        let capacity = 1 + rand(mut seed, 6)
+        // Whole, fractional and faster-than-one-per-nanosecond refills.
+        let rate = match rand(mut seed, 4) {
+            0 => 1 + rand(mut seed, 20),
+            1 => 999999937,
+            2 => 1000000000 + rand(mut seed, 3000000000),
+            _ => 1 + rand(mut seed, 100000),
+        }
+        let full = signed(capacity) * TOKEN
+        let speed = signed(rate)
+        let mut b = option.unwrap(bucket.new(capacity, rate))
+        let mut level = full
+        let mut at = 0i64
+        let mut now = 0i64
+        let mut due = 0i64
+        for op in 0u64 .. 60 {
+            now = step(mut seed, now, due, order.max(1, TOKEN / speed))
+            if now > at {
+                // Past this many nanoseconds the bucket is full whatever its level was.
+                let filling = ceil_div(full - level, speed)
+                level = if now - at >= filling {
+                    full
+                } else {
+                    level + (now - at) * speed
+                }
+                at = now
+            }
+            // A clock behind the last accounted instant has nothing to spend.
+            let whole = if now < at || level < 0 {
+                0i64
+            } else {
+                level / TOKEN
+            }
+            let cost = rand(mut seed, capacity + 2)
+            let price = signed(cost) * TOKEN
+            let context = "round \(round) op \(op): capacity \(capacity) rate \(rate) cost \(cost) at \(now)"
+            let clock = origin + int.narrow(now)
+            if bucket.available(mut b, clock) != int.narrow(whole) {
+                return Error("\(context): balance is not \(whole)")
+            }
+            if rand(mut seed, 2) == 0 {
+                let admit = signed(cost) <= whole
+                if bucket.try_take(mut b, clock, cost) != admit {
+                    return Error("\(context): try_take is not \(admit)")
+                }
+                if admit {
+                    level -= price
+                }
+                due = at + ceil_div(price - level, speed)
+            } else {
+                let ready = at + ceil_div(price - level, speed)
+                let expected: Option[
+                    u64,
+                ] = if cost > capacity || (cost != 0 && origin != 0 && ready > signed(HORIZON)) {
+                    None
+                } else if cost == 0 {
+                    Some(0)
+                } else {
+                    Some(int.narrow(ready - now))
+                }
+                if bucket.reserve(mut b, clock, cost) != expected {
+                    return Error("\(context): reserve disagrees")
+                }
+                if let Some(_) = expected {
+                    if cost != 0 {
+                        level = order.min(full, level + (ready - at) * speed - price)
+                        at = ready
+                    }
+                }
+                due = ready
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every decision equals the theoretical arrival time algorithm, and a refused batch
+/// passes at exactly the retry it was given.
+@test
+fn gcra_follows_the_arrival_time() -> Result[(), String] {
+    let mut seed = 0x6c7au64
+    for round in 0u64 .. 600 {
+        let origin = if round % 2 == 0 {
+            0u64
+        } else {
+            int.U64_MAX - HORIZON
+        }
+        let burst = 1 + rand(mut seed, 6)
+        let interval = match rand(mut seed, 3) {
+            0 => 1 + rand(mut seed, 4),
+            1 => 1000000000 + rand(mut seed, 9),
+            _ => 1 + rand(mut seed, 1000000),
+        }
+        let gap = signed(interval)
+        let depth = signed(burst) * gap
+        let mut g = option.unwrap(gcra.new(interval, burst))
+        let mut tat = 0i64
+        let mut at = 0i64
+        let mut now = 0i64
+        let mut due = 0i64
+        for op in 0u64 .. 60 {
+            now = step(mut seed, now, due, gap)
+            at = order.max(at, now)
+            let cost = rand(mut seed, burst + 2)
+            let base = order.max(tat, at)
+            let next = base + signed(cost) * gap
+            let expected = if next - at <= depth {
+                tat = next
+                admitted(int.narrow((depth - (next - at)) / gap), int.narrow(next - at))
+            } else {
+                let retry: u64 = if cost > burst {
+                    int.U64_MAX
+                } else {
+                    int.narrow(next - at - depth)
+                }
+                denied(retry, int.narrow(base - at))
+            }
+            due = if cost > burst {
+                at
+            } else {
+                at + order.max(0, next - at - depth)
+            }
+            if gcra.check_n(mut g, origin + int.narrow(now), cost) != expected {
+                return Error(
+                    "round \(round) op \(op): interval \(interval) burst \(burst) cost \(cost) at \(now) disagrees",
+                )
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Remaining quota equals the limit less this window's costs and the previous window's
+/// costs weighted by the part still overlapping, rounded against the caller.
+@test
+fn windows_follow_the_cost_log() -> Result[(), String] {
+    let mut seed = 0x91d0u64
+    for round in 0u64 .. 600 {
+        let sliding = round % 2 == 0
+        let limit = 1 + rand(mut seed, 40)
+        let duration = 1 + rand(mut seed, 50)
+        let mut w = option.unwrap(
+            if sliding {
+                window.new(limit, duration)
+            } else {
+                window.fixed(limit, duration)
+            },
+        )
+        // (window index, cost) of every admission.
+        let mut log: List[(u64, u64)] = []
+        let mut at = 0u64
+        for op in 0u64 .. 60 {
+            let now = match rand(mut seed, 6) {
+                0 => at - order.min(at, rand(mut seed, 2 * duration)),
+                1 => (at / duration + 1) * duration - 1,
+                2 => (at / duration + 1) * duration,
+                3 => at + rand(mut seed, 4 * duration),
+                _ => at + rand(mut seed, 1 + duration / 4),
+            }
+            at = order.max(at, now)
+            let index = at / duration
+            let mut spent = 0u64
+            let mut before = 0u64
+            for (k, cost) in log {
+                if k == index {
+                    spent += cost
+                } else if sliding && k + 1 == index {
+                    before += cost
+                }
+            }
+            let overlap = duration - at % duration
+            let room = limit - spent - (before * overlap + duration - 1) / duration
+            let cost = rand(mut seed, limit / 3 + 2)
+            let expected: window.Decision = if cost <= room {
+                list.push(mut log, (index, cost))
+                Allowed(room - cost)
+            } else {
+                Limited(room)
+            }
+            if window.allow(mut w, now, cost) != expected {
+                return Error(
+                    "round \(round) op \(op): limit \(limit) duration \(duration) cost \(cost) at \(now) disagrees",
+                )
+            }
+        }
+    }
+    Ok(())
+}

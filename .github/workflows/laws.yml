@@ -37,4 +37,7 @@ jobs:
         hirsel.ai/rate@1/laws/gcra_snapshot_after_idle
         hirsel.ai/rate@1/laws/invalid_configurations
         hirsel.ai/rate@1/laws/weighted_window_full_width
-      floors: '{".": 16}'
+        hirsel.ai/rate@1/laws/bucket_follows_the_exact_level
+        hirsel.ai/rate@1/laws/gcra_follows_the_arrival_time
+        hirsel.ai/rate@1/laws/windows_follow_the_cost_log
+      floors: '{".": 19}'

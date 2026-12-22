@@ -1,0 +1,110 @@
+// Nanoseconds per decision with one limiter per key, held in a Map and reached in random
+// order, for 1 to 1,000,000 keys. The `map` rows bump a counter through the same lookup,
+// so a limiter's own cost is its row less the map row. Each limiter admits BURST units
+// and the clock advances too little to refill one, so the admitted total has to equal the
+// sum over keys of min(BURST, requests), counted separately.
+const DECISIONS: u64 = 4000000
+
+const BURST: u64 = 3
+
+const REPEATS: u64 = 3
+
+fn keys(count: u64) -> List[u64] {
+    let mut g = std.rand.new(0x5a7e, 1)
+    let mut order: List[u64] = list.with_capacity(DECISIONS)
+    for _ in 0u64 .. DECISIONS {
+        list.push(mut order, std.rand.below(mut g, count))
+    }
+    order
+}
+
+fn owed(order: List[u64], count: u64) -> u64 {
+    let mut hits: List[u64] = list.filled(count, 0u64)
+    let mut total = 0u64
+    for k in order {
+        if hits[k] < BURST {
+            total += 1
+        }
+        hits[k] += 1
+    }
+    total
+}
+
+fn report(out: Stdout, name: String, count: u64, ns: u64) -> Result[(), WriteError] waits {
+    stdout.write(
+        out, "\(name) keys=\(count) ns_per_decision=\(ns / DECISIONS).\(ns * 10 / DECISIONS % 10)\n",
+    )
+}
+
+pub fn main(c: Clock, out: Stdout) -> Result[(), WriteError] waits {
+    for count in [1u64, 1000u64, 100000u64, 1000000u64] {
+        let order = keys(count)
+        let expected = owed(order, count)
+        for _ in 0u64 .. REPEATS {
+            let mut counters: Map[u64, u64] = map.new()
+            let mut cells: Map[u64, rate.gcra.Limiter] = map.new()
+            let mut buckets: Map[u64, rate.bucket.Bucket] = map.new()
+            for k in 0u64 .. count {
+                map.insert(mut counters, k, 0)
+                map.insert(mut cells, k, option.unwrap(rate.gcra.new(1000000000000, BURST)))
+                map.insert(mut buckets, k, option.unwrap(rate.bucket.new(BURST, 1)))
+            }
+
+            let t0 = host.mono_ns(c)
+            let mut seen = 0u64
+            for k in order {
+                let n = map.update(
+                    mut counters,
+                    k,
+                    fn(mut n: u64) -> u64 {
+                        n += 1;
+                        n
+                    },
+                )
+                if option.unwrap(n) <= BURST {
+                    seen += 1
+                }
+            }
+            let t1 = host.mono_ns(c)
+            let mut now = 0u64
+            let mut admitted = 0u64
+            for k in order {
+                now += 1
+                let d = map.update(
+                    mut cells,
+                    k,
+                    fn(mut g: rate.gcra.Limiter) -> rate.gcra.Decision {
+                        rate.gcra.check(mut g, now)
+                    },
+                )
+                if let Some(Allowed(..)) = d {
+                    admitted += 1
+                }
+            }
+            let t2 = host.mono_ns(c)
+            let mut taken = 0u64
+            now = 0
+            for k in order {
+                now += 1
+                let ok = map.update(
+                    mut buckets,
+                    k,
+                    fn(mut b: rate.bucket.Bucket) -> bool {
+                        rate.bucket.try_take(mut b, now, 1)
+                    },
+                )
+                if ok == Some(true) {
+                    taken += 1
+                }
+            }
+            let t3 = host.mono_ns(c)
+            if seen != expected || admitted != expected || taken != expected {
+                fail("admitted \(admitted) and \(taken) of \(expected)")
+            }
+            report(out, "map", count, t1 - t0)?
+            report(out, "gcra", count, t2 - t1)?
+            report(out, "bucket", count, t3 - t2)?
+        }
+    }
+    Ok(())
+}

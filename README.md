@@ -99,3 +99,10 @@ Otherwise it grows by one. Both operations respect the configured bounds.
 Use `on_load(mut a, now_ns, rtt_ns, did_drop, in_flight)` to suppress
 growth below half utilization. Samples older than the last applied sample
 are ignored and admission at those times fails closed.
+
+## Checks
+
+The [models](models.hirsel) run random operations against GCRA, the token bucket
+and both windows, next to an exact level, arrival time or cost log. Clocks start
+at zero and close to `int.U64_MAX`, step backward and sit idle for long periods.
+The [benchmark](bench/README.md) measures a decision with up to a million keys.
