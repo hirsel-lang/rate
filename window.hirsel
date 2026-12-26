@@ -4,6 +4,7 @@ pub opaque type Window: send {
     duration: u64,
     sliding: bool,
     at_ns: u64,
+    start_ns: u64,
     previous: u64,
     current: u64
 }
@@ -12,7 +13,15 @@ fn make(limit: u64, duration_ns: u64, sliding: bool) -> Option[Window] {
     if limit == 0 || duration_ns == 0 {
         return None
     }
-    Some(Window(limit, duration: duration_ns, sliding, at_ns: 0, previous: 0, current: 0))
+    Some(Window(
+        limit,
+        duration: duration_ns,
+        sliding,
+        at_ns: 0,
+        start_ns: 0,
+        previous: 0,
+        current: 0,
+    ))
 }
 
 pub fn new(limit: u64, duration_ns: u64) -> Option[Window] {
@@ -25,20 +34,35 @@ pub fn fixed(limit: u64, duration_ns: u64) -> Option[Window] {
 
 /// Floor the remaining quota, so even a fractional previous hit counts.
 pub fn remaining(mut w: Window, now_ns: u64) -> u64 {
-    let at = order.max(now_ns, w.at_ns)
-    let jumps = at / w.duration - w.at_ns / w.duration
-    w.at_ns = at
-    if jumps > 0 {
-        w.previous = if w.sliding && jumps == 1 {
-            w.current
+    w.at_ns = order.max(now_ns, w.at_ns)
+    let mut offset = w.at_ns - w.start_ns
+    if offset >= w.duration {
+        offset -= w.duration
+        if offset >= w.duration {
+            offset %= w.duration
+            w.previous = 0
         } else {
-            0u64
+            w.previous = if w.sliding {
+                w.current
+            } else {
+                0u64
+            }
         }
+        w.start_ns = w.at_ns - offset
         w.current = 0
     }
-    let (hi, lo) = int.mul_wide(w.previous, at % w.duration)
-    let (expired, _) = option.unwrap(int.div_wide(hi, lo, w.duration))
-    w.limit - w.current - (w.previous - expired)
+    let room = w.limit - w.current
+    if w.previous == 0 {
+        return room
+    }
+    let (hi, lo) = int.mul_wide(w.previous, offset)
+    let expired = if hi == 0 {
+        lo / w.duration
+    } else {
+        let (whole, _) = option.unwrap(int.div_wide(hi, lo, w.duration))
+        whole
+    }
+    room - (w.previous - expired)
 }
 
 pub type Decision: key + send = Allowed(u64) | Limited(u64)

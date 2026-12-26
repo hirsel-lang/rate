@@ -241,3 +241,84 @@ fn windows_follow_the_cost_log() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn split_refill_matches_one_wide_product() -> Result[(), String] {
+    let m = int.U64_MAX
+    let edge = 1u64 << 32
+    let scale = 1000000000u64
+    for rate in [1u64, 3u64, scale - 1, scale, scale + 1, edge - 1, edge, edge + 1, m - 1, m] {
+        let fit = m / rate
+        for elapsed in [
+            0u64,
+            1u64,
+            scale - 1,
+            scale,
+            edge - 1,
+            edge,
+            edge + 1,
+            fit - 1,
+            fit,
+            int.saturating_add(fit, 1),
+            m - 1,
+            m,
+        ] {
+            for first in [0u64, 1u64, scale - 1] {
+                let mut b = option.unwrap(bucket.new(m, rate))
+                if !bucket.try_take(mut b, 0, m) {
+                    return Error("initial debit")
+                }
+                let _ = bucket.available(mut b, first)
+                let at = int.saturating_add(first, elapsed)
+                let (hi, lo) = int.mul_wide(at, rate)
+                let (whole, part) = match int.div_wide(hi, lo, scale) {
+                    Some(pair) => pair,
+                    None => (m, 0u64),
+                }
+                if bucket.available(mut b, at) != whole {
+                    return Error("balance at \(at) after \(first) with rate \(rate)")
+                }
+                if whole < m {
+                    let wait = 1 + (scale - part - 1) / rate
+                    let expected = if wait > m - at {
+                        None
+                    } else {
+                        Some(wait)
+                    }
+                    if bucket.reserve(mut b, at, whole + 1) != expected {
+                        return Error("fraction at \(at) after \(first) with rate \(rate)")
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+fn sliding_expiry_matches_wide_product() -> Result[(), String] {
+    let m = int.U64_MAX
+    let edge = 1u64 << 32
+    for width in [1u64, edge - 1, edge, edge + 1, edge + 2, m / 2, m / 2 + 1, m] {
+        for cost in [0u64, 1u64, edge - 1, edge, edge + 1, m - 1, m] {
+            let mut w = option.unwrap(window.new(m, width))
+            if window.allow(mut w, width - 1, cost) != Allowed(m - cost) {
+                return Error("initial window debit")
+            }
+            for delta in [0u64, 1u64, edge - 1, edge, edge + 1, m] {
+                let offset = order.min(delta, order.min(width - 1, m - width))
+                let (hi, lo) = int.mul_wide(cost, offset)
+                let (expired, _) = option.unwrap(int.div_wide(hi, lo, width))
+                let room = m - cost + expired
+                if window.remaining(mut w, width + offset) != room
+                    || window.remaining(mut w, 0) != room {
+                    return Error("width \(width) offset \(offset) cost \(cost)")
+                }
+            }
+            if width <= m / 2 && window.remaining(mut w, m) != m {
+                return Error("stale quota after rollover at width \(width)")
+            }
+        }
+    }
+    Ok(())
+}
