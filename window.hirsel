@@ -55,13 +55,11 @@ pub fn remaining(mut w: Window, now_ns: u64) -> u64 {
     if w.previous == 0 {
         return room
     }
-    let (hi, lo) = int.mul_wide(w.previous, offset)
-    let expired = if hi == 0 {
-        lo / w.duration
-    } else {
-        let (whole, _) = option.unwrap(int.div_wide(hi, lo, w.duration))
-        whole
+    if offset == 0 {
+        return room - w.previous
     }
+    let (hi, lo) = int.mul_wide(w.previous, offset)
+    let (expired, _) = option.unwrap(int.div_wide(hi, lo, w.duration))
     room - (w.previous - expired)
 }
 

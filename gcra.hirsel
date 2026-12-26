@@ -21,16 +21,27 @@ pub fn new(emission_interval_ns: u64, burst: u64) -> Option[Limiter] {
 }
 
 fn project(g: Limiter, now_ns: u64) -> (u64, u64) {
+    if g.pending == 0 {
+        return (0u64, 0u64)
+    }
     let elapsed = int.saturating_sub(now_ns, g.at_ns)
-    let left = int.saturating_sub(g.pending, elapsed / g.interval)
-    let part = elapsed % g.interval
     let gap = g.interval - g.credit_ns
-    if left == 0 || (left == 1 && part >= gap) {
+    if elapsed < gap {
+        return (g.pending, g.credit_ns + elapsed)
+    }
+    if g.pending == 1 {
+        return (0u64, 0u64)
+    }
+    let rest = elapsed - gap
+    let left = g.pending - 1
+    if rest < g.interval {
+        return (left, rest)
+    }
+    let whole = rest / g.interval
+    if whole >= left {
         (0u64, 0u64)
-    } else if part >= gap {
-        (left - 1, part - gap)
     } else {
-        (left, g.credit_ns + part)
+        (left - whole, rest - whole * g.interval)
     }
 }
 
@@ -38,7 +49,11 @@ fn delay(g: Limiter, cells: u64, credit: u64) -> u64 {
     if cells == 0 {
         return 0
     }
-    int.saturating_add(int.saturating_mul(cells - 1, g.interval), g.interval - credit)
+    let gap = g.interval - credit
+    if cells == 1 {
+        return gap
+    }
+    int.saturating_add(int.saturating_mul(cells - 1, g.interval), gap)
 }
 
 fn decide(g: Limiter, pending: u64, credit: u64, cost: u64) -> Decision {

@@ -22,32 +22,46 @@ fn refill(mut b: Bucket, now_ns: u64) {
     }
     let elapsed = now_ns - b.at_ns
     b.at_ns = now_ns
+    if b.tokens == b.capacity {
+        return
+    }
     let (hi, lo) = int.mul_wide(elapsed, b.rate)
     let sum = int.wrapping_add(lo, b.fraction)
-    let top = if sum < lo {
-        hi + 1
+    if hi == 0 && sum >= lo {
+        if sum <= SCALE {
+            if sum == SCALE {
+                b.tokens += 1
+                b.fraction = 0
+            } else {
+                b.fraction = sum
+            }
+            return
+        }
+        let room = b.capacity - b.tokens
+        if room > 1 {
+            let whole = sum / SCALE
+            if whole < room {
+                b.tokens += whole
+                b.fraction = sum - whole * SCALE
+                return
+            }
+        }
     } else {
-        hi
+        let top = if sum < lo {
+            hi + 1
+        } else {
+            hi
+        }
+        if let Some((whole, part)) = int.div_wide(top, sum, SCALE) {
+            if whole < b.capacity - b.tokens {
+                b.tokens += whole
+                b.fraction = part
+                return
+            }
+        }
     }
-    if top == 0 {
-        let whole = sum / SCALE
-        credit(mut b, whole, sum - whole * SCALE)
-    } else if let Some((whole, part)) = int.div_wide(top, sum, SCALE) {
-        credit(mut b, whole, part)
-    } else {
-        b.tokens = b.capacity
-        b.fraction = 0
-    }
-}
-
-fn credit(mut b: Bucket, whole: u64, part: u64) {
-    if whole < b.capacity - b.tokens {
-        b.tokens += whole
-        b.fraction = part
-    } else {
-        b.tokens = b.capacity
-        b.fraction = 0
-    }
+    b.tokens = b.capacity
+    b.fraction = 0
 }
 
 pub fn available(mut b: Bucket, now_ns: u64) -> u64 {
