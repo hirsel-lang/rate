@@ -42,4 +42,6 @@ jobs:
         hirsel.ai/rate@1/laws/bucket_follows_the_exact_level
         hirsel.ai/rate@1/laws/gcra_follows_the_arrival_time
         hirsel.ai/rate@1/laws/windows_follow_the_cost_log
+        hirsel.ai/rate@1/laws/sliding_expiry_matches_wide_product
+        hirsel.ai/rate@1/laws/split_refill_matches_one_wide_product
       floors: '{".": 19}'
