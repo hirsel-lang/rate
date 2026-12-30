@@ -17,9 +17,12 @@ pub fn new(capacity: u64, refill_per_sec: u64) -> Option[Bucket] {
 }
 
 fn refill(mut b: Bucket, now_ns: u64) {
-    if now_ns <= b.at_ns {
-        return
+    if now_ns > b.at_ns {
+        advance(mut b, now_ns)
     }
+}
+
+fn advance(mut b: Bucket, now_ns: u64) {
     let elapsed = now_ns - b.at_ns
     b.at_ns = now_ns
     if b.tokens == b.capacity {
