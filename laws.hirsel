@@ -84,6 +84,23 @@ fn gcra_backward_peek_and_full_width() -> Result[(), String] {
         return Error("clock replay or destructive peek")
     }
     let m = int.U64_MAX
+    // Two cells at half the timestamp range overflow u64, but a partly
+    // drained first cell can bring the exact reset back into range.
+    let half = 1u64 << 63
+    let mut pair = option.unwrap(gcra.new(half, 2))
+    if gcra.check_n(mut pair, 0, 2) != admitted(0, m)
+        || gcra.peek(pair, 2) != denied(half - 2, m - 1)
+        || gcra.check(mut pair, 1) != denied(half - 1, m)
+        || gcra.check_n(mut pair, 2, 0) != admitted(0, m - 1)
+        || gcra.check_n(mut pair, m, 0) != admitted(1, 1) {
+        return Error("partial first cell lost at full width")
+    }
+    let mut trio = option.unwrap(gcra.new(half, 3))
+    if gcra.check_n(mut trio, 0, 3) != admitted(0, m)
+        || gcra.check_n(mut trio, m, 0) != admitted(1, half + 1)
+        || gcra.check_n(mut trio, m, 2) != denied(1, half + 1) {
+        return Error("overflow while draining a full burst")
+    }
     let mut huge = option.unwrap(gcra.new(m, m))
     if gcra.check_n(mut huge, 0, m) != admitted(0, m)
         || gcra.check(mut huge, m - 1) != denied(1, m)

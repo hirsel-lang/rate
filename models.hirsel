@@ -158,6 +158,16 @@ fn gcra_follows_the_arrival_time() -> Result[(), String] {
             at = order.max(at, now)
             let cost = rand(mut seed, burst + 2)
             let base = order.max(tat, at)
+            let clock = origin + int.narrow(now)
+            let one = base + gap - at
+            let preview = if one <= depth {
+                admitted(int.narrow((depth - one) / gap), int.narrow(one))
+            } else {
+                denied(int.narrow(one - depth), int.narrow(base - at))
+            }
+            if gcra.peek(g, clock) != preview {
+                return Error("round \(round) op \(op): preview at \(now) disagrees")
+            }
             let next = base + signed(cost) * gap
             let expected = if next - at <= depth {
                 tat = next
@@ -175,7 +185,7 @@ fn gcra_follows_the_arrival_time() -> Result[(), String] {
             } else {
                 at + order.max(0, next - at - depth)
             }
-            if gcra.check_n(mut g, origin + int.narrow(now), cost) != expected {
+            if gcra.check_n(mut g, clock, cost) != expected {
                 return Error(
                     "round \(round) op \(op): interval \(interval) burst \(burst) cost \(cost) at \(now) disagrees",
                 )

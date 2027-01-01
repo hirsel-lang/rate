@@ -3,76 +3,67 @@ pub type Decision: key + send =
     Allowed(remaining: u64, reset_after_ns: u64)
     | Limited(retry_after_ns: u64, reset_after_ns: u64)
 
-// TAT = at_ns + pending * interval - credit_ns. Keeping it split permits
-// full-width bursts even when the absolute arrival time exceeds u64.
+// Debt is zero if pending is zero. Otherwise the first cell drains after
+// gap_ns, then one per interval. With no debt the next cell takes a full
+// interval. The split preserves arrival times that exceed u64.
 pub opaque type Limiter: send {
     interval: u64,
     burst: u64,
     at_ns: u64,
     pending: u64,
-    credit_ns: u64
+    gap_ns: u64
 }
 
 pub fn new(emission_interval_ns: u64, burst: u64) -> Option[Limiter] {
     if emission_interval_ns == 0 || burst == 0 {
         return None
     }
-    Some(Limiter(interval: emission_interval_ns, burst, at_ns: 0, pending: 0, credit_ns: 0))
+    Some(Limiter(
+        interval: emission_interval_ns,
+        burst,
+        at_ns: 0,
+        pending: 0,
+        gap_ns: emission_interval_ns,
+    ))
 }
 
-fn project(g: Limiter, now_ns: u64) -> (u64, u64) {
-    if g.pending == 0 {
-        return (0u64, 0u64)
+fn advance(mut g: Limiter, now_ns: u64) {
+    let elapsed = now_ns - g.at_ns
+    g.at_ns = now_ns
+    if elapsed < g.gap_ns {
+        if g.pending != 0 {
+            g.gap_ns -= elapsed
+        }
+        return
     }
-    let elapsed = int.saturating_sub(now_ns, g.at_ns)
-    let gap = g.interval - g.credit_ns
-    if elapsed < gap {
-        return (g.pending, g.credit_ns + elapsed)
-    }
-    if g.pending == 1 {
-        return (0u64, 0u64)
-    }
-    let rest = elapsed - gap
-    let left = g.pending - 1
-    if rest < g.interval {
-        return (left, rest)
-    }
-    let whole = rest / g.interval
-    if whole >= left {
-        (0u64, 0u64)
+    let rest = elapsed - g.gap_ns
+    let left = int.saturating_sub(g.pending, 1)
+    // Check whether all cells drained before dividing. A nonzero high
+    // word means the remaining time exceeds any possible elapsed time.
+    let (hi, lo) = int.mul_wide(left, g.interval)
+    if hi == 0 && rest >= lo {
+        g.pending = 0
+        g.gap_ns = g.interval
+    } else if rest < g.interval {
+        g.pending = left
+        g.gap_ns = g.interval - rest
     } else {
-        (left - whole, rest - whole * g.interval)
+        g.pending = left - rest / g.interval
+        g.gap_ns = g.interval - rest % g.interval
     }
 }
 
-fn delay(g: Limiter, cells: u64, credit: u64) -> u64 {
+fn delay(g: Limiter, cells: u64) -> u64 {
     if cells == 0 {
         return 0
     }
-    let gap = g.interval - credit
-    if cells == 1 {
-        return gap
-    }
-    int.saturating_add(int.saturating_mul(cells - 1, g.interval), gap)
-}
-
-fn decide(g: Limiter, pending: u64, credit: u64, cost: u64) -> Decision {
-    let room = g.burst - pending
-    if cost <= room {
-        return Allowed(remaining: room - cost, reset_after_ns: delay(g, pending + cost, credit))
-    }
-    let retry = if cost > g.burst {
-        int.U64_MAX
-    } else {
-        delay(g, cost - room, credit)
-    }
-    Limited(retry_after_ns: retry, reset_after_ns: delay(g, pending, credit))
+    int.saturating_add(int.saturating_mul(cells - 1, g.interval), g.gap_ns)
 }
 
 /// Preview the decision for one cell without advancing the clock or consuming capacity.
 pub fn peek(g: Limiter, now_ns: u64) -> Decision {
-    let (pending, credit) = project(g, now_ns)
-    decide(g, pending, credit, 1)
+    let mut snapshot = clone(g)
+    check_n(mut snapshot, now_ns, 1)
 }
 
 pub fn check(mut g: Limiter, now_ns: u64) -> Decision {
@@ -81,13 +72,18 @@ pub fn check(mut g: Limiter, now_ns: u64) -> Decision {
 
 /// Atomic batch admission. A batch larger than the burst always returns Limited.
 pub fn check_n(mut g: Limiter, now_ns: u64, cost: u64) -> Decision {
-    let (pending, credit) = project(g, now_ns)
-    let result = decide(g, pending, credit, cost)
-    g.at_ns = order.max(now_ns, g.at_ns)
-    g.credit_ns = credit
-    g.pending = pending
-    if cost <= g.burst - pending {
-        g.pending += cost
+    if now_ns > g.at_ns {
+        advance(mut g, now_ns)
     }
-    take result
+    let room = g.burst - g.pending
+    if cost <= room {
+        g.pending += cost
+        return Allowed(remaining: room - cost, reset_after_ns: delay(g, g.pending))
+    }
+    let retry = if cost > g.burst {
+        int.U64_MAX
+    } else {
+        delay(g, cost - room)
+    }
+    Limited(retry_after_ns: retry, reset_after_ns: delay(g, g.pending))
 }
