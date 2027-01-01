@@ -149,6 +149,8 @@ fn gcra_follows_the_arrival_time() -> Result[(), String] {
         let gap = signed(interval)
         let depth = signed(burst) * gap
         let mut g = option.unwrap(gcra.new(interval, burst))
+        // Drive the same arrivals through the one-cell entry point wherever possible.
+        let mut singles = option.unwrap(gcra.new(interval, burst))
         let mut tat = 0i64
         let mut at = 0i64
         let mut now = 0i64
@@ -165,7 +167,7 @@ fn gcra_follows_the_arrival_time() -> Result[(), String] {
             } else {
                 denied(int.narrow(one - depth), int.narrow(base - at))
             }
-            if gcra.peek(g, clock) != preview {
+            if gcra.peek(g, clock) != preview || gcra.peek(singles, clock) != preview {
                 return Error("round \(round) op \(op): preview at \(now) disagrees")
             }
             let next = base + signed(cost) * gap
@@ -185,7 +187,12 @@ fn gcra_follows_the_arrival_time() -> Result[(), String] {
             } else {
                 at + order.max(0, next - at - depth)
             }
-            if gcra.check_n(mut g, clock, cost) != expected {
+            let actual = if cost == 1 {
+                gcra.check(mut singles, clock)
+            } else {
+                gcra.check_n(mut singles, clock, cost)
+            }
+            if gcra.check_n(mut g, clock, cost) != expected || actual != expected {
                 return Error(
                     "round \(round) op \(op): interval \(interval) burst \(burst) cost \(cost) at \(now) disagrees",
                 )

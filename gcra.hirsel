@@ -30,26 +30,30 @@ pub fn new(emission_interval_ns: u64, burst: u64) -> Option[Limiter] {
 fn advance(mut g: Limiter, now_ns: u64) {
     let elapsed = now_ns - g.at_ns
     g.at_ns = now_ns
-    if elapsed < g.gap_ns {
-        if g.pending != 0 {
-            g.gap_ns -= elapsed
-        }
-        return
-    }
-    let rest = elapsed - g.gap_ns
-    let left = int.saturating_sub(g.pending, 1)
-    // Check whether all cells drained before dividing. A nonzero high
-    // word means the remaining time exceeds any possible elapsed time.
-    let (hi, lo) = int.mul_wide(left, g.interval)
-    if hi == 0 && rest >= lo {
-        g.pending = 0
+    // The first cell may be partly drained, so pending * interval bounds the
+    // full reset time from above. Compare both words before taking this shortcut.
+    let (hi, span) = int.mul_wide(g.pending, g.interval)
+    if hi == 0 && elapsed >= span {
         g.gap_ns = g.interval
-    } else if rest < g.interval {
-        g.pending = left
-        g.gap_ns = g.interval - rest
+        g.pending = 0
+    } else if elapsed < g.gap_ns {
+        g.gap_ns -= elapsed
     } else {
-        g.pending = left - rest / g.interval
-        g.gap_ns = g.interval - rest % g.interval
+        let rest = elapsed - g.gap_ns
+        // elapsed < pending * interval guarantees at least one pending cell
+        // and at most pending - 1 whole intervals after the first gap.
+        let after_first = g.pending - 1
+        let (left, part) = if rest < g.interval {
+            (after_first, rest)
+        } else {
+            (after_first - rest / g.interval, rest % g.interval)
+        }
+        g.pending = left
+        g.gap_ns = if left == 0 {
+            g.interval
+        } else {
+            g.interval - part
+        }
     }
 }
 
@@ -63,11 +67,20 @@ fn delay(g: Limiter, cells: u64) -> u64 {
 /// Preview the decision for one cell without advancing the clock or consuming capacity.
 pub fn peek(g: Limiter, now_ns: u64) -> Decision {
     let mut snapshot = clone(g)
-    check_n(mut snapshot, now_ns, 1)
+    check(mut snapshot, now_ns)
 }
 
 pub fn check(mut g: Limiter, now_ns: u64) -> Decision {
-    check_n(mut g, now_ns, 1)
+    if now_ns > g.at_ns {
+        advance(mut g, now_ns)
+    }
+    // A single cell always fits the configured burst. When full, the first
+    // cell to drain makes room for it.
+    if g.pending >= g.burst {
+        return Limited(retry_after_ns: g.gap_ns, reset_after_ns: delay(g, g.pending))
+    }
+    g.pending += 1
+    Allowed(remaining: g.burst - g.pending, reset_after_ns: delay(g, g.pending))
 }
 
 /// Atomic batch admission. A batch larger than the burst always returns Limited.

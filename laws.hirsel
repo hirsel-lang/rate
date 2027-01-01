@@ -83,6 +83,16 @@ fn gcra_backward_peek_and_full_width() -> Result[(), String] {
         || gcra.check(mut g, 110) != admitted(0, 20) {
         return Error("clock replay or destructive peek")
     }
+    // After 7 ns the first gap is only 3 ns. An idle period shorter than
+    // four full intervals can still clear the queue. The next cell starts fresh.
+    let mut partial = option.unwrap(gcra.new(10, 4))
+    if gcra.check_n(mut partial, 0, 4) != admitted(0, 40)
+        || gcra.check_n(mut partial, 7, 0) != admitted(0, 33)
+        || gcra.check(mut partial, 43) != admitted(3, 10)
+        || gcra.check_n(mut partial, 42, 3) != admitted(0, 40)
+        || gcra.check(mut partial, 52) != denied(1, 31) {
+        return Error("partial drain carried credit into a fresh burst")
+    }
     let m = int.U64_MAX
     // Two cells at half the timestamp range overflow u64, but a partly
     // drained first cell can bring the exact reset back into range.
