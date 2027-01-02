@@ -7,7 +7,7 @@ pkg_v1.Package(
     sources: [("main.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("rate", Path(package: "hirsel.ai/rate", major: 1, path: "../rate", authority: [])),
+        ("rate", Path(package: "hirsel.ai/rate", major: 1, path: "..", authority: [])),
     ],
-    program: Some(Program(module: Some("main"))),
+    program: Some(Program(module: Some("main"), grants: Some([Clock, Stdout]))),
 )

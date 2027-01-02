@@ -5,14 +5,6 @@
 // close to its end that a wait can pass it. Steps land on, just before and just after
 // the instant capacity returns, idle for hours, stand still and go back.
 
-// xorshift64.
-fn rand(mut seed: u64, n: u64) -> u64 {
-    seed ^= seed << 13
-    seed ^= seed >> 7
-    seed ^= seed << 17
-    seed % n
-}
-
 const HORIZON: u64 = 20000000000000
 
 const TOKEN: i64 = 1000000000
@@ -30,15 +22,15 @@ fn ceil_div(a: i64, b: i64) -> i64 {
 }
 
 // The next caller timestamp, around `due`, the instant the last refusal named.
-fn step(mut seed: u64, now: i64, due: i64, unit: i64) -> i64 {
-    let next = match rand(mut seed, 9) {
+fn step(mut rng: std.rand.Pcg, now: i64, due: i64, unit: i64) -> i64 {
+    let next = match std.rand.below(mut rng, 9) {
         0 => now,
         1 => due - 1,
         2 | 3 => due,
         4 => due + 1,
-        5 => now - signed(rand(mut seed, 1 + 3 * int.narrow(unit))),
+        5 => now - signed(std.rand.below(mut rng, 1 + 3 * int.narrow(unit))),
         6 => now + 3600 * TOKEN,
-        _ => now + signed(rand(mut seed, 1 + 2 * int.narrow(unit))),
+        _ => now + signed(std.rand.below(mut rng, 1 + 2 * int.narrow(unit))),
     }
     order.max(0, order.min(next, signed(HORIZON)))
 }
@@ -46,20 +38,20 @@ fn step(mut seed: u64, now: i64, due: i64, unit: i64) -> i64 {
 /// Admission, balance and reservation waits equal a continuous leaky bucket.
 @test
 fn bucket_follows_the_exact_level() -> Result[(), String] {
-    let mut seed = 0xb0c4e7u64
+    let mut rng = std.rand.new(0xb0c4e7, 1)
     for round in 0u64 .. 600 {
         let origin = if round % 2 == 0 {
             0u64
         } else {
             int.U64_MAX - HORIZON
         }
-        let capacity = 1 + rand(mut seed, 6)
+        let capacity = 1 + std.rand.below(mut rng, 6)
         // Whole, fractional and faster-than-one-per-nanosecond refills.
-        let rate = match rand(mut seed, 4) {
-            0 => 1 + rand(mut seed, 20),
+        let rate = match std.rand.below(mut rng, 4) {
+            0 => 1 + std.rand.below(mut rng, 20),
             1 => 999999937,
-            2 => 1000000000 + rand(mut seed, 3000000000),
-            _ => 1 + rand(mut seed, 100000),
+            2 => 1000000000 + std.rand.below(mut rng, 3000000000),
+            _ => 1 + std.rand.below(mut rng, 100000),
         }
         let full = signed(capacity) * TOKEN
         let speed = signed(rate)
@@ -69,7 +61,7 @@ fn bucket_follows_the_exact_level() -> Result[(), String] {
         let mut now = 0i64
         let mut due = 0i64
         for op in 0u64 .. 60 {
-            now = step(mut seed, now, due, order.max(1, TOKEN / speed))
+            now = step(mut rng, now, due, order.max(1, TOKEN / speed))
             if now > at {
                 // Past this many nanoseconds the bucket is full whatever its level was.
                 let filling = ceil_div(full - level, speed)
@@ -86,14 +78,14 @@ fn bucket_follows_the_exact_level() -> Result[(), String] {
             } else {
                 level / TOKEN
             }
-            let cost = rand(mut seed, capacity + 2)
+            let cost = std.rand.below(mut rng, capacity + 2)
             let price = signed(cost) * TOKEN
             let context = "round \(round) op \(op): capacity \(capacity) rate \(rate) cost \(cost) at \(now)"
             let clock = origin + int.narrow(now)
             if bucket.available(mut b, clock) != int.narrow(whole) {
                 return Error("\(context): balance is not \(whole)")
             }
-            if rand(mut seed, 2) == 0 {
+            if std.rand.below(mut rng, 2) == 0 {
                 let admit = signed(cost) <= whole
                 if bucket.try_take(mut b, clock, cost) != admit {
                     return Error("\(context): try_take is not \(admit)")
@@ -133,18 +125,18 @@ fn bucket_follows_the_exact_level() -> Result[(), String] {
 /// passes at exactly the retry it was given.
 @test
 fn gcra_follows_the_arrival_time() -> Result[(), String] {
-    let mut seed = 0x6c7au64
+    let mut rng = std.rand.new(0x6c7a, 1)
     for round in 0u64 .. 600 {
         let origin = if round % 2 == 0 {
             0u64
         } else {
             int.U64_MAX - HORIZON
         }
-        let burst = 1 + rand(mut seed, 6)
-        let interval = match rand(mut seed, 3) {
-            0 => 1 + rand(mut seed, 4),
-            1 => 1000000000 + rand(mut seed, 9),
-            _ => 1 + rand(mut seed, 1000000),
+        let burst = 1 + std.rand.below(mut rng, 6)
+        let interval = match std.rand.below(mut rng, 3) {
+            0 => 1 + std.rand.below(mut rng, 4),
+            1 => 1000000000 + std.rand.below(mut rng, 9),
+            _ => 1 + std.rand.below(mut rng, 1000000),
         }
         let gap = signed(interval)
         let depth = signed(burst) * gap
@@ -156,9 +148,9 @@ fn gcra_follows_the_arrival_time() -> Result[(), String] {
         let mut now = 0i64
         let mut due = 0i64
         for op in 0u64 .. 60 {
-            now = step(mut seed, now, due, gap)
+            now = step(mut rng, now, due, gap)
             at = order.max(at, now)
-            let cost = rand(mut seed, burst + 2)
+            let cost = std.rand.below(mut rng, burst + 2)
             let base = order.max(tat, at)
             let clock = origin + int.narrow(now)
             let one = base + gap - at
@@ -206,11 +198,11 @@ fn gcra_follows_the_arrival_time() -> Result[(), String] {
 /// costs weighted by the part still overlapping, rounded against the caller.
 @test
 fn windows_follow_the_cost_log() -> Result[(), String] {
-    let mut seed = 0x91d0u64
+    let mut rng = std.rand.new(0x91d0, 1)
     for round in 0u64 .. 600 {
         let sliding = round % 2 == 0
-        let limit = 1 + rand(mut seed, 40)
-        let duration = 1 + rand(mut seed, 50)
+        let limit = 1 + std.rand.below(mut rng, 40)
+        let duration = 1 + std.rand.below(mut rng, 50)
         let mut w = option.unwrap(
             if sliding {
                 window.new(limit, duration)
@@ -222,12 +214,12 @@ fn windows_follow_the_cost_log() -> Result[(), String] {
         let mut log: List[(u64, u64)] = []
         let mut at = 0u64
         for op in 0u64 .. 60 {
-            let now = match rand(mut seed, 6) {
-                0 => at - order.min(at, rand(mut seed, 2 * duration)),
+            let now = match std.rand.below(mut rng, 6) {
+                0 => at - order.min(at, std.rand.below(mut rng, 2 * duration)),
                 1 => (at / duration + 1) * duration - 1,
                 2 => (at / duration + 1) * duration,
-                3 => at + rand(mut seed, 4 * duration),
-                _ => at + rand(mut seed, 1 + duration / 4),
+                3 => at + std.rand.below(mut rng, 4 * duration),
+                _ => at + std.rand.below(mut rng, 1 + duration / 4),
             }
             at = order.max(at, now)
             let index = at / duration
@@ -242,7 +234,7 @@ fn windows_follow_the_cost_log() -> Result[(), String] {
             }
             let overlap = duration - at % duration
             let room = limit - spent - (before * overlap + duration - 1) / duration
-            let cost = rand(mut seed, limit / 3 + 2)
+            let cost = std.rand.below(mut rng, limit / 3 + 2)
             let expected: window.Decision = if cost <= room {
                 list.push(mut log, (index, cost))
                 Allowed(room - cost)
@@ -334,6 +326,251 @@ fn sliding_expiry_matches_wide_product() -> Result[(), String] {
             }
             if width <= m / 2 && window.remaining(mut w, m) != m {
                 return Error("stale quota after rollover at width \(width)")
+            }
+        }
+    }
+    Ok(())
+}
+
+type BreakerModel {
+    failure_threshold: u64,
+    success_threshold: u64,
+    open_duration: u64,
+    half_open_max_probes: u64,
+    phase: breaker.State,
+    at: u64,
+    since: u64,
+    streak: u64,
+    active: u64,
+}
+
+fn breaker_model_advance(mut m: BreakerModel, now: u64) {
+    m.at = order.max(now, m.at)
+    if m.phase == Open && m.at - m.since >= m.open_duration {
+        m.phase = HalfOpen
+        m.since = m.at
+        m.streak = 0
+        m.active = 0
+    }
+}
+
+fn breaker_model_record(mut m: BreakerModel, success: bool) {
+    if m.active == 0 {
+        return
+    }
+    m.active -= 1
+    if m.phase == Closed {
+        if success {
+            m.streak = 0
+        } else {
+            m.streak += 1
+            if m.streak == m.failure_threshold {
+                m.phase = Open
+                m.since = m.at
+                m.streak = 0
+                m.active = 0
+            }
+        }
+    } else if !success {
+        m.phase = Open
+        m.since = m.at
+        m.streak = 0
+        m.active = 0
+    } else {
+        m.streak += 1
+        if m.streak == m.success_threshold {
+            m.phase = Closed
+            m.since = m.at
+            m.streak = 0
+            m.active = 0
+        }
+    }
+}
+
+/// Circuit breaker phases, probe caps, timeouts, and stale permit rejections follow
+/// the reference state machine across monotonic and backward clocks.
+@test
+fn breaker_follows_the_state_machine() -> Result[(), String] {
+    let mut rng = std.rand.new(0xb7ea4, 1)
+    for round in 0u64 .. 400 {
+        let origin = if round % 2 == 0 {
+            0u64
+        } else {
+            int.U64_MAX - HORIZON
+        }
+        let failure_threshold = 1 + std.rand.below(mut rng, 6)
+        let success_threshold = 1 + std.rand.below(mut rng, 6)
+        let open_duration = 1 + std.rand.below(mut rng, 50)
+        let half_open_max_probes = 1 + std.rand.below(mut rng, 5)
+        let mut b = option
+            .unwrap(breaker.new(
+            failure_threshold,
+            success_threshold,
+            open_duration,
+            half_open_max_probes,
+        ))
+        let mut model = BreakerModel(
+            failure_threshold,
+            success_threshold,
+            open_duration,
+            half_open_max_probes,
+            phase: Closed,
+            at: 0,
+            since: 0,
+            streak: 0,
+            active: 0,
+        )
+        let mut permits: List[(breaker.Permit, breaker.State, u64)] = []
+        for op in 0u64 .. 80 {
+            let due = order.min(HORIZON, model.since + open_duration)
+            let now = match std.rand.below(mut rng, 7) {
+                0 => model.at - order.min(model.at, 1 + std.rand.below(mut rng, open_duration + 5)),
+                1 => {
+                    if due > 0 {
+                        due - 1
+                    } else {
+                        0
+                    }
+                },
+                2 => due,
+                3 => order.min(HORIZON, due + 1),
+                4 => model.at,
+                _ => order.min(HORIZON, model.at + std.rand.below(mut rng, open_duration * 2 + 1)),
+            }
+            let clock = origin + now
+            let action = std.rand.below(mut rng, 6)
+            breaker_model_advance(mut model, now)
+            if action == 0 {
+                if breaker.state(mut b, clock) != model.phase {
+                    return Error("round \(round) op \(op): state disagrees")
+                }
+            } else if action == 1 || action == 2 {
+                let want = model.phase == Closed
+                    || (model.phase == HalfOpen && model.active < half_open_max_probes)
+                if let Some(take permit) = breaker.acquire(mut b, clock) {
+                    if !want {
+                        return Error(
+                            "round \(round) op \(op): acquire admitted over cap or while open",
+                        )
+                    }
+                    model.active += 1
+                    list.push(mut permits, (take permit, clone(model.phase), model.since))
+                } else if want {
+                    return Error("round \(round) op \(op): acquire refused unexpectedly")
+                }
+            } else if action == 3 && list.len(permits) > 0 {
+                let idx = std.rand.below(mut rng, list.len(permits))
+                let (take permit, take p_phase, p_since) = list.swap_remove(mut permits, idx)
+                let success = std.rand.below(mut rng, 2) == 0
+                breaker.complete(mut b, clock, take permit, success)
+                if p_phase == model.phase && p_since == model.since {
+                    breaker_model_record(mut model, success)
+                }
+            } else if action == 4 {
+                let want = model.phase == Closed
+                    || (model.phase == HalfOpen && model.active < half_open_max_probes)
+                let got = breaker.allow(mut b, clock)
+                if got != want {
+                    return Error("round \(round) op \(op): allow disagrees")
+                }
+                if want {
+                    model.active += 1
+                }
+            } else {
+                let success = std.rand.below(mut rng, 2) == 0
+                if success {
+                    breaker.record_success(mut b, clock)
+                } else {
+                    breaker.record_failure(mut b, clock)
+                }
+                breaker_model_record(mut model, success)
+            }
+            if breaker.state(mut b, clock) != model.phase {
+                return Error("round \(round) op \(op): post-op state disagrees")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Adaptive concurrency admissions, half-utilization growth suppression, stale sample
+/// rejection, and rational multiplicative backoff follow the reference model.
+@test
+fn aimd_follows_the_concurrency_model() -> Result[(), String] {
+    let mut rng = std.rand.new(0xa14d, 1)
+    for round in 0u64 .. 400 {
+        let origin = if round % 2 == 0 {
+            0u64
+        } else {
+            int.U64_MAX - HORIZON
+        }
+        let min_limit = 1 + std.rand.below(mut rng, 20)
+        let max_limit = min_limit + std.rand.below(mut rng, 41)
+        let tolerance = 1 + std.rand.below(mut rng, 1000)
+        let denominator = 2 + std.rand.below(mut rng, 19)
+        let numerator = 1 + std.rand.below(mut rng, denominator - 1)
+        let mut a = option
+            .unwrap(aimd.new(min_limit, max_limit, tolerance, (numerator, denominator)))
+        let mut current = min_limit
+        let mut at = 0u64
+        for op in 0u64 .. 80 {
+            let now = match std.rand.below(mut rng, 5) {
+                0 => at - order.min(at, 1 + std.rand.below(mut rng, 50)),
+                1 => at,
+                _ => order.min(HORIZON, at + 1 + std.rand.below(mut rng, 50)),
+            }
+            let clock = origin + now
+            if aimd.limit(a) != current {
+                return Error("round \(round) op \(op): limit disagrees")
+            }
+            for probe in [0u64, current - 1, current, current + 1] {
+                let want = now >= at && probe < current
+                if aimd.allow(a, clock, probe) != want {
+                    return Error("round \(round) op \(op): allow(\(probe)) disagrees")
+                }
+            }
+            let rtt = match std.rand.below(mut rng, 4) {
+                0 => tolerance - 1,
+                1 => tolerance,
+                2 => tolerance + 1,
+                _ => std.rand.below(mut rng, tolerance * 2 + 2),
+            }
+            let did_drop = std.rand.below(mut rng, 4) == 0
+            let use_sample = std.rand.below(mut rng, 3) == 0
+            let half = current - current / 2
+            let in_flight = if use_sample {
+                current
+            } else {
+                match std.rand.below(mut rng, 4) {
+                    0 => {
+                        if half > 0 {
+                            half - 1
+                        } else {
+                            0
+                        }
+                    },
+                    1 => half,
+                    2 => current,
+                    _ => std.rand.below(mut rng, max_limit + 5),
+                }
+            }
+            let got = if use_sample {
+                aimd.on_sample(mut a, clock, rtt, did_drop)
+            } else {
+                aimd.on_load(mut a, clock, rtt, did_drop, in_flight)
+            }
+            if now >= at {
+                at = now
+                if did_drop || rtt > tolerance {
+                    let (hi, lo) = int.mul_wide(current, numerator)
+                    let (next, _) = option.unwrap(int.div_wide(hi, lo, denominator))
+                    current = order.max(min_limit, next)
+                } else if in_flight >= half && current < max_limit {
+                    current += 1
+                }
+            }
+            if got != current || aimd.limit(a) != current {
+                return Error("round \(round) op \(op): post-sample limit disagrees")
             }
         }
     }

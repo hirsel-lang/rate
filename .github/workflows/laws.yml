@@ -22,11 +22,18 @@ jobs:
     with:
       seed: bootstrap-de549aea
       seed-sha256: f5fd260944fcc4983cb5f7dc2e37b1dd50940adbcf2d210cf785aa9cec512a1c
+      paths: |-
+        .
+        bench
+      tests: |-
+        .
       required: |-
+        hirsel.ai/rate@1/laws/aimd_follows_the_concurrency_model
         hirsel.ai/rate@1/laws/aimd_growth_shedding_and_backoff
         hirsel.ai/rate@1/laws/aimd_wide_product_and_limit
         hirsel.ai/rate@1/laws/breaker_concurrent_probes_and_stale_outcomes
         hirsel.ai/rate@1/laws/breaker_elapsed_time_does_not_wrap
+        hirsel.ai/rate@1/laws/breaker_follows_the_state_machine
         hirsel.ai/rate@1/laws/breaker_two_step_cycle
         hirsel.ai/rate@1/laws/bucket_burst_one_and_three
         hirsel.ai/rate@1/laws/bucket_fractional_credit_and_reservation_rounding
@@ -44,4 +51,4 @@ jobs:
         hirsel.ai/rate@1/laws/windows_follow_the_cost_log
         hirsel.ai/rate@1/laws/sliding_expiry_matches_wide_product
         hirsel.ai/rate@1/laws/split_refill_matches_one_wide_product
-      floors: '{".": 19}'
+      floors: '{".": 23}'

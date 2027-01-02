@@ -30,13 +30,13 @@ fn owed(order: List[u64], count: u64) -> u64 {
     total
 }
 
-fn report(out: Stdout, name: String, count: u64, ns: u64) -> Result[(), WriteError] waits {
+fn report(out: Stdout, name: String, count: u64, ns: u64) -> Result[(), WriteError] {
     stdout.write(
         out, "\(name) keys=\(count) ns_per_decision=\(ns / DECISIONS).\(ns * 10 / DECISIONS % 10)\n",
     )
 }
 
-pub fn main(c: Clock, out: Stdout) -> Result[(), WriteError] waits {
+pub fn main(c: Clock, out: Stdout) -> Result[(), WriteError] {
     for count in [1u64, 1000u64, 100000u64, 1000000u64] {
         let order = keys(count)
         let expected = owed(order, count)
